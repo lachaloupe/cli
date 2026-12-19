@@ -1,15 +1,13 @@
 module github.com/lachaloupe/cli/cmd/cligen
 
-go 1.26.3
+go 1.27.5
 
 require (
-	github.com/lachaloupe/cli v0.1.5
-	golang.org/x/tools v0.45.0
+	github.com/lachaloupe/cli v0.2.0
+	golang.org/x/mod v0.43.0
+	golang.org/x/tools v0.53.0
 )
 
 require (
-	golang.org/x/mod v0.36.0 // indirect
-	golang.org/x/sync v0.20.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
 )
-
-replace github.com/lachaloupe/cli => ../..

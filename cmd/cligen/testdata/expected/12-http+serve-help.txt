@@ -1,4 +1,4 @@
-Usage:  serve
+Usage: 12-http serve [options]
 
 Run the HTTP server
 

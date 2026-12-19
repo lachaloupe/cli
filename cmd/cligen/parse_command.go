@@ -6,8 +6,10 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"path/filepath"
+	"path"
+	"slices"
 	"strconv"
+	"strings"
 	"unicode"
 )
 
@@ -37,6 +39,9 @@ func (gen *Generator) parseCommand(cmd *Command, lit *ast.CompositeLit) error {
 		return s, true
 	}
 
+	// Subcommands are parsed last, once Name has set the path they are built from.
+	var commands ast.Expr
+
 	for _, elt := range lit.Elts {
 		kv, ok := elt.(*ast.KeyValueExpr)
 		if !ok {
@@ -56,15 +61,39 @@ func (gen *Generator) parseCommand(cmd *Command, lit *ast.CompositeLit) error {
 
 		switch key.Name {
 		case "Commands":
-			if err := gen.parseSubcommands(cmd, kv.Value); err != nil {
-				return err
-			}
+			commands = kv.Value
 		case "Handler", "Renderer", "New", "Lookup", "Open", "Context":
-			if gen.TypesInfo != nil {
+			// Context is not copied into the generated file: Main reads it from the variable,
+			// so a subcommand's would never run.
+			if key.Name == "Context" && !cmd.root {
+				return fmt.Errorf("%s: Context is only used on the root command", cmd.Path)
+			}
+
+			if gen.TypesInfo != nil && key.Name != "Context" {
+				var err error
+				selected := map[*ast.Ident]bool{} // the names of pkg.Name, qualified
 				ast.Inspect(kv.Value, func(node ast.Node) bool {
+					if sel, ok := node.(*ast.SelectorExpr); ok {
+						selected[sel.Sel] = true
+					}
+
 					id, ok := node.(*ast.Ident)
-					if !ok {
-						return true
+					if !ok || err != nil {
+						return err == nil
+					}
+
+					// A name of a dot-imported package is not qualified, and the generated
+					// file does not import it so.
+					if obj := gen.TypesInfo.Uses[id]; !selected[id] && obj != nil && obj.Pkg() != nil && obj.Pkg().Path() != gen.PackagePath && obj.Parent() == obj.Pkg().Scope() {
+						err = fmt.Errorf("%s comes from a dot import, which the generated code cannot use: import %s with a name", id.Name, obj.Pkg().Path())
+						return false
+					}
+
+					// The expression is copied where the generated locals are in scope, so a
+					// package-level name it uses must not be one of theirs.
+					if obj := gen.TypesInfo.Uses[id]; obj != nil && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope() && slices.Contains(generatedLocals, id.Name) {
+						err = fmt.Errorf("%s is hidden by a variable of the generated code: rename it", id.Name)
+						return false
 					}
 
 					pkg, ok := gen.TypesInfo.Uses[id].(*types.PkgName)
@@ -72,9 +101,14 @@ func (gen *Generator) parseCommand(cmd *Command, lit *ast.CompositeLit) error {
 						return true
 					}
 
-					gen.addImport(pkg.Imported().Path(), id.Name)
-					return true
+					gen.PackageNames[pkg.Imported().Path()] = pkg.Imported().Name()
+					err = gen.useImport(pkg.Imported().Path(), id.Name)
+					return err == nil
 				})
+
+				if err != nil {
+					return fmt.Errorf("%s: %s: %w", cmd.Path, key.Name, err)
+				}
 			}
 
 			switch key.Name {
@@ -123,7 +157,12 @@ func (gen *Generator) parseCommand(cmd *Command, lit *ast.CompositeLit) error {
 				}
 			}
 
-			cmd.Path = filepath.Join(filepath.Dir(cmd.Path), value)
+			// A name of dots would give the command the path of an ancestor.
+			if strings.Trim(value, ".") == "" {
+				return fmt.Errorf("%s: invalid Name: %q", cmd.Path, value)
+			}
+
+			cmd.Path = path.Join(path.Dir(cmd.Path), value)
 			cmd.Name = value
 		case "Help":
 			value, ok := stringValue(kv.Value)
@@ -132,6 +171,24 @@ func (gen *Generator) parseCommand(cmd *Command, lit *ast.CompositeLit) error {
 			}
 
 			cmd.Help = value
+		case "Aliases":
+			lit, ok := kv.Value.(*ast.CompositeLit)
+			if !ok {
+				return fmt.Errorf("%s: expected Aliases: []string{\"alias\"}", cmd.Path)
+			}
+
+			for _, elt := range lit.Elts {
+				value, ok := stringValue(elt)
+				if !ok {
+					return fmt.Errorf("%s: expected Aliases: []string{\"alias\"}", cmd.Path)
+				}
+
+				if value == "" {
+					return fmt.Errorf("%s: alias cannot be empty", cmd.Path)
+				}
+
+				cmd.Aliases = append(cmd.Aliases, value)
+			}
 		case "Template":
 			value, ok := stringValue(kv.Value)
 			if !ok {
@@ -140,36 +197,46 @@ func (gen *Generator) parseCommand(cmd *Command, lit *ast.CompositeLit) error {
 
 			cmd.Template = value
 		default:
-			return fmt.Errorf("%s: cli.Command do not have a field named %q", cmd.Path, key.Name)
+			return fmt.Errorf("%s: field %q of cli.Command cannot be set in a generated command tree", cmd.Path, key.Name)
 		}
+	}
+
+	if commands != nil {
+		return gen.parseSubcommands(cmd, commands)
 	}
 
 	return nil
 }
 
 func (gen *Generator) parseSubcommands(cmd *Command, value ast.Expr) error {
-	if lit, ok := value.(*ast.CompositeLit); ok {
-		if arr, ok := lit.Type.(*ast.ArrayType); ok {
-			if ptr, ok := arr.Elt.(*ast.StarExpr); ok {
-				if sel, ok := ptr.X.(*ast.SelectorExpr); ok {
-					if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "cli" && sel.Sel.Name == "Command" {
-						for i, elt := range lit.Elts {
-							if lit, ok := elt.(*ast.CompositeLit); ok {
-								sub := &Command{
-									Path: filepath.Join(cmd.Path, fmt.Sprintf("%d", i)),
-								}
+	lit, ok := value.(*ast.CompositeLit)
+	if !ok || !gen.isCommandSlice(lit) {
+		return fmt.Errorf("%s: expecting Commands: []*cli.Command{}", cmd.Path)
+	}
 
-								if err := gen.parseCommand(sub, lit); err != nil {
-									return err
-								}
+	for i, elt := range lit.Elts {
+		p := path.Join(cmd.Path, fmt.Sprintf("%d", i))
 
-								cmd.Commands = append(cmd.Commands, sub)
-							}
-						}
-					}
-				}
-			}
+		if u, ok := elt.(*ast.UnaryExpr); ok && u.Op == token.AND {
+			elt = u.X
 		}
+
+		sub, ok := elt.(*ast.CompositeLit)
+		if !ok || !gen.isCommand(sub) {
+			return fmt.Errorf("%s: subcommands must be cli.Command literals written in place", p)
+		}
+
+		child := &Command{Path: p}
+
+		if err := gen.parseCommand(child, sub); err != nil {
+			return err
+		}
+
+		if child.Name == "" {
+			return fmt.Errorf("%s: a subcommand needs a Name", p)
+		}
+
+		cmd.Commands = append(cmd.Commands, child)
 	}
 
 	if len(cmd.Commands) == 0 {

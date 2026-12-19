@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-const serveHTTPShutdownTimeout = 5 * time.Second
+const (
+	serveHTTPShutdownTimeout   = 5 * time.Second
+	serveHTTPReadHeaderTimeout = 10 * time.Second
+)
 
 // ServeHTTPArgs configures the built-in HTTP server handler.
 type ServeHTTPArgs struct {
@@ -32,8 +35,9 @@ func MakeServeHTTP(handler http.Handler) func(context.Context, ServeHTTPArgs) er
 		}
 
 		srv := &http.Server{
-			Addr:    ln.Addr().String(),
-			Handler: h,
+			Addr:              ln.Addr().String(),
+			Handler:           h,
+			ReadHeaderTimeout: serveHTTPReadHeaderTimeout,
 			BaseContext: func(net.Listener) context.Context {
 				return ctx
 			},

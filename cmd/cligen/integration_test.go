@@ -6,13 +6,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
 
+var goVersionLine = regexp.MustCompile(`(?m)^go1\S* \S+/\S+$`)
+
 func TestUsingExamples(t *testing.T) {
 	dir := t.TempDir()
+
+	// On Windows, exec only finds a program by its full path with an extension.
+	exe := ""
+	if runtime.GOOS == "windows" {
+		exe = ".exe"
+	}
+
 	updateGolden := os.Getenv("UPDATE_GOLDEN") == "1"
 	relFrom := func(base, target string) string {
 		rel, err := filepath.Rel(base, target)
@@ -45,6 +56,16 @@ func TestUsingExamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The destination must be relative, which it cannot be from another drive, as the
+	// temporary directory may be on Windows: it is then made beside the example.
+	if !strings.EqualFold(filepath.VolumeName(copyBase), filepath.VolumeName(copyDestination)) {
+		near, err := os.MkdirTemp(copyBase, ".copy-out-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(near) })
+		copyDestination = filepath.Join(near, "copy-out")
+	}
 	copyDestinationArg := relFrom(copyBase, copyDestination)
 
 	syncWorktree := filepath.Join(dir, "sync-worktree")
@@ -66,7 +87,11 @@ func TestUsingExamples(t *testing.T) {
 	if err := os.WriteFile(syncState, []byte("state"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	// On Windows, a file is executable by its extension, as listed in PATHEXT.
 	syncHelper := filepath.Join(dir, "sync-helper")
+	if runtime.GOOS == "windows" {
+		syncHelper += ".bat"
+	}
 	if err := os.WriteFile(syncHelper, []byte("#!/bin/sh\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -78,9 +103,15 @@ func TestUsingExamples(t *testing.T) {
 	if err := os.Mkdir(syncCurrentTarget, 0755); err != nil {
 		t.Fatal(err)
 	}
+	// Windows lets only administrators and Developer Mode create symlinks: without them,
+	// the cases that need one are skipped rather than the whole test.
 	syncCurrent := filepath.Join(dir, "current-release")
+	symlinks := true
 	if err := os.Symlink(syncCurrentTarget, syncCurrent); err != nil {
-		t.Fatal(err)
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		symlinks = false
 	}
 	syncCurrentFile := filepath.Join(dir, "current-release.txt")
 	if err := os.WriteFile(syncCurrentFile, []byte("not a link"), 0644); err != nil {
@@ -127,6 +158,7 @@ func TestUsingExamples(t *testing.T) {
 		"10-sync",
 		"11-aws",
 		"12-http",
+		"13-modules",
 	}
 
 	for _, name := range examples {
@@ -142,7 +174,7 @@ func TestUsingExamples(t *testing.T) {
 			},
 			{
 				"build",
-				"-o", filepath.Join(dir, name),
+				"-o", filepath.Join(dir, name+exe),
 				"-ldflags", "-X github.com/lachaloupe/cli.Version=1.2.3",
 				"-cover",
 				"-coverpkg=github.com/lachaloupe/cli,example.com/testcli",
@@ -183,20 +215,20 @@ func TestUsingExamples(t *testing.T) {
 			name:     "unknown-flag",
 			binary:   "01-minimal",
 			args:     []string{"--missing"},
-			status:   1,
-			expected: "error: unknown flag \"missing\"\n",
+			status:   2,
+			expected: "error: unknown flag \"missing\"\nRun '01-minimal --help' for usage.\n",
 		},
 		{
 			name:     "missing-value",
 			binary:   "01-minimal",
 			args:     []string{"--some-flag"},
-			status:   1,
-			expected: "error: missing value for flag \"some-flag\"\n",
+			status:   2,
+			expected: "error: missing value for flag \"some-flag\"\nRun '01-minimal --help' for usage.\n",
 		},
 		{
 			name:   "version",
 			binary: "01-minimal",
-			args:   []string{"version"},
+			args:   []string{"--version"},
 		},
 		{
 			name:   "help",
@@ -222,17 +254,23 @@ func TestUsingExamples(t *testing.T) {
 			expected: "{demo [] false false false 10}\n",
 		},
 		{
+			name:     "flags-after-paths",
+			binary:   "02-simple",
+			args:     []string{"error", ".", "-i", "-m", "25"},
+			expected: "{error [.] true false false 25}\n",
+		},
+		{
 			name:     "missing-required",
 			binary:   "02-simple",
-			status:   1,
-			expected: "error: missing required argument \"pattern\"\n",
+			status:   2,
+			expected: "error: missing required argument \"pattern\"\nRun '02-simple --help' for usage.\n",
 		},
 		{
 			name:     "bad-count",
 			binary:   "02-simple",
 			args:     []string{"-m", "nope", "demo"},
-			status:   1,
-			expected: "error: invalid value for argument \"max-count\": strconv.ParseUint: parsing \"nope\": invalid syntax\n",
+			status:   2,
+			expected: "error: invalid value for argument \"max-count\": strconv.ParseUint: parsing \"nope\": invalid syntax\nRun '02-simple --help' for usage.\n",
 		},
 		{
 			name:   "help",
@@ -253,8 +291,8 @@ func TestUsingExamples(t *testing.T) {
 			name:     "unknown-subcommand",
 			binary:   "03-commands",
 			args:     []string{"wat"},
-			status:   1,
-			expected: "error: unexpected argument \"wat\"\n",
+			status:   2,
+			expected: "error: unexpected argument \"wat\"\nRun '03-commands --help' for usage.\n",
 		},
 		{
 			name:   "help",
@@ -270,6 +308,7 @@ func TestUsingExamples(t *testing.T) {
 			name:   "root-flags",
 			binary: "04-docker",
 			args:   []string{"--config", "config.json"},
+			status: 2,
 		},
 		{
 			name:     "network-create",
@@ -281,20 +320,21 @@ func TestUsingExamples(t *testing.T) {
 			name:   "root-default-host",
 			binary: "04-docker",
 			args:   nil,
+			status: 2,
 		},
 		{
 			name:     "bad-network-gateway-mac",
 			binary:   "04-docker",
 			args:     []string{"network", "create", "--gateway-mac", "not-a-mac", "demo-net"},
-			status:   1,
-			expected: "error: invalid value for argument \"gateway-mac\": address not-a-mac: invalid MAC address\n",
+			status:   2,
+			expected: "error: invalid value for argument \"gateway-mac\": address not-a-mac: invalid MAC address\nRun '04-docker network create --help' for usage.\n",
 		},
 		{
 			name:     "bad-network-subnet",
 			binary:   "04-docker",
 			args:     []string{"network", "create", "--subnet", "10.0.0.0", "demo-net"},
-			status:   1,
-			expected: "error: invalid value for argument \"subnet\": invalid CIDR address: 10.0.0.0\n",
+			status:   2,
+			expected: "error: invalid value for argument \"subnet\": invalid CIDR address: 10.0.0.0\nRun '04-docker network create --help' for usage.\n",
 		},
 		{
 			name:   "container-run",
@@ -313,8 +353,8 @@ func TestUsingExamples(t *testing.T) {
 			name:     "bad-pull",
 			binary:   "04-docker",
 			args:     []string{"container", "run", "--pull", "sometimes", "nginx:latest"},
-			status:   1,
-			expected: "error: invalid value for argument \"pull\": must be one of: always, missing, never\n",
+			status:   2,
+			expected: "error: invalid value for argument \"pull\": must be one of: always, missing, never\nRun '04-docker container run --help' for usage.\n",
 		},
 		{
 			name:   "env-file",
@@ -329,15 +369,15 @@ func TestUsingExamples(t *testing.T) {
 			name:     "bad-env-file",
 			binary:   "04-docker",
 			args:     []string{"container", "run", "--env-file", ".", "nginx:latest"},
-			status:   1,
-			expected: "error: invalid value for argument \"env-file\": \"env-file\" must reference a file\n",
+			status:   2,
+			expected: "error: invalid value for argument \"env-file\": \"env-file\" must reference a file\nRun '04-docker container run --help' for usage.\n",
 		},
 		{
 			name:     "bad-clean-path",
 			binary:   "04-docker",
-			args:     []string{"--config", "../escape"},
-			status:   1,
-			expected: "error: invalid value for argument \"config\": \"config\" must not backtrack outside its root\n",
+			args:     []string{"--config", "../escape", "version"},
+			status:   2,
+			expected: "error: invalid value for argument \"config\": \"config\" must not backtrack outside its root\nRun '04-docker version --help' for usage.\n",
 		},
 		{
 			name:   "image-tag",
@@ -383,22 +423,22 @@ func TestUsingExamples(t *testing.T) {
 			name:     "bad-timeout",
 			binary:   "05-curl",
 			args:     []string{"--connect-timeout", "soon", "https://example.com"},
-			status:   1,
-			expected: "error: invalid value for argument \"connect-timeout\": time: invalid duration \"soon\"\n",
+			status:   2,
+			expected: "error: invalid value for argument \"connect-timeout\": time: invalid duration \"soon\"\nRun '05-curl --help' for usage.\n",
 		},
 		{
 			name:     "location-alias-with-positional-before-error",
 			binary:   "05-curl",
 			args:     []string{"-L", "https://example.com", "--retry", "nope"},
-			status:   1,
-			expected: "error: invalid value for argument \"retry\": strconv.ParseUint: parsing \"nope\": invalid syntax\n",
+			status:   2,
+			expected: "error: invalid value for argument \"retry\": strconv.ParseUint: parsing \"nope\": invalid syntax\nRun '05-curl --help' for usage.\n",
 		},
 		{
 			name:     "bad-cacert",
 			binary:   "05-curl",
 			args:     []string{"--cacert", ".", "https://example.com"},
-			status:   1,
-			expected: "error: invalid value for argument \"cacert\": \"cacert\" must reference a file\n",
+			status:   2,
+			expected: "error: invalid value for argument \"cacert\": \"cacert\" must reference a file\nRun '05-curl --help' for usage.\n",
 		},
 		{
 			name:   "commit-defaults",
@@ -436,8 +476,8 @@ func TestUsingExamples(t *testing.T) {
 			name:     "bad-cleanup",
 			binary:   "06-git",
 			args:     []string{"commit", "--cleanup", "aggressive"},
-			status:   1,
-			expected: "error: invalid value for argument \"cleanup\": unknown cleanup mode \"aggressive\"\n",
+			status:   2,
+			expected: "error: invalid value for argument \"cleanup\": unknown cleanup mode \"aggressive\"\nRun '06-git commit --help' for usage.\n",
 		},
 		{
 			name:     "commit-literal-at",
@@ -455,22 +495,22 @@ func TestUsingExamples(t *testing.T) {
 			name:     "bad-remote-url",
 			binary:   "06-git",
 			args:     []string{"remote", "add", "origin", "https://%zz"},
-			status:   1,
-			expected: "error: invalid value for argument \"url\": parse \"https://%zz\": invalid URL escape \"%zz\"\n",
+			status:   2,
+			expected: "error: invalid value for argument \"url\": parse \"https://%zz\": invalid URL escape \"%zz\"\nRun '06-git remote add --help' for usage.\n",
 		},
 		{
 			name:     "bad-author",
 			binary:   "06-git",
 			args:     []string{"commit", "--author", "not-an-address"},
-			status:   1,
-			expected: "error: invalid value for argument \"author\": mail: missing '@' or angle-addr\n",
+			status:   2,
+			expected: "error: invalid value for argument \"author\": mail: missing '@' or angle-addr\nRun '06-git commit --help' for usage.\n",
 		},
 		{
 			name:     "bad-template",
 			binary:   "06-git",
 			args:     []string{"commit", "--template", "."},
-			status:   1,
-			expected: "error: invalid value for argument \"template\": \"template\" must reference a file\n",
+			status:   2,
+			expected: "error: invalid value for argument \"template\": \"template\" must reference a file\nRun '06-git commit --help' for usage.\n",
 		},
 		{
 			name:     "template-clean-backtrack",
@@ -503,43 +543,43 @@ func TestUsingExamples(t *testing.T) {
 			name:     "bad-manifest-relative",
 			binary:   "07-cp",
 			args:     []string{"--manifest", "copy-plan.json", "docs/*.txt", "dist/"},
-			status:   1,
-			expected: "error: invalid value for argument \"manifest\": \"manifest\" must reference an absolute path\n",
+			status:   2,
+			expected: "error: invalid value for argument \"manifest\": \"manifest\" must reference an absolute path\nRun '07-cp --help' for usage.\n",
 		},
 		{
 			name:     "bad-manifest-extension",
 			binary:   "07-cp",
 			args:     []string{"--manifest", filepath.Join(dir, "manifests", "copy-plan.txt"), "docs/*.txt", "dist/"},
-			status:   1,
-			expected: "error: invalid value for argument \"manifest\": \"manifest\" must use one of these extensions: [.json]\n",
+			status:   2,
+			expected: "error: invalid value for argument \"manifest\": \"manifest\" must use one of these extensions: [.json]\nRun '07-cp --help' for usage.\n",
 		},
 		{
 			name:     "bad-source-abs",
 			binary:   "07-cp",
 			args:     []string{filepath.Join(dir, "docs", "*.txt"), "dist/"},
-			status:   1,
-			expected: "error: invalid value for argument \"sources\": \"sources\" must reference a relative path\n",
+			status:   2,
+			expected: "error: invalid value for argument \"sources\": \"sources\" must reference a relative path\nRun '07-cp --help' for usage.\n",
 		},
 		{
 			name:     "bad-source-glob",
 			binary:   "07-cp",
 			args:     []string{"docs/[", "dist/"},
-			status:   1,
-			expected: "error: invalid value for argument \"sources\": \"sources\" must be a valid glob pattern: syntax error in pattern\n",
+			status:   2,
+			expected: "error: invalid value for argument \"sources\": \"sources\" must be a valid glob pattern: syntax error in pattern\nRun '07-cp --help' for usage.\n",
 		},
 		{
 			name:     "bad-destination-abs",
 			binary:   "07-cp",
 			args:     []string{"docs/*.txt", filepath.Join(dir, "dist")},
-			status:   1,
-			expected: "error: invalid value for argument \"destination\": \"destination\" must reference a relative path\n",
+			status:   2,
+			expected: "error: invalid value for argument \"destination\": \"destination\" must reference a relative path\nRun '07-cp --help' for usage.\n",
 		},
 		{
 			name:     "missing-destination",
 			binary:   "07-cp",
 			args:     nil,
-			status:   1,
-			expected: "error: missing required argument \"destination\"\n",
+			status:   2,
+			expected: "error: missing required argument \"destination\"\nRun '07-cp --help' for usage.\n",
 		},
 		{
 			name:     "lines",
@@ -554,6 +594,11 @@ func TestUsingExamples(t *testing.T) {
 			expected: "",
 		},
 		{
+			name:   "stdin-dash",
+			binary: "08-head",
+			args:   []string{"-n", "1", "-", "README.md"},
+		},
+		{
 			name:     "default-files",
 			binary:   "08-head",
 			args:     nil,
@@ -563,8 +608,8 @@ func TestUsingExamples(t *testing.T) {
 			name:     "bad-lines",
 			binary:   "08-head",
 			args:     []string{"-n", "ten"},
-			status:   1,
-			expected: "error: invalid value for argument \"lines\": strconv.ParseUint: parsing \"ten\": invalid syntax\n",
+			status:   2,
+			expected: "error: invalid value for argument \"lines\": strconv.ParseUint: parsing \"ten\": invalid syntax\nRun '08-head --help' for usage.\n",
 		},
 		{
 			name:   "help",
@@ -599,8 +644,8 @@ func TestUsingExamples(t *testing.T) {
 			name:     "bad-scale",
 			binary:   "09-percentile",
 			args:     []string{"--scale", "fast", "12.4"},
-			status:   1,
-			expected: "error: invalid value for argument \"scale\": strconv.ParseFloat: parsing \"fast\": invalid syntax\n",
+			status:   2,
+			expected: "error: invalid value for argument \"scale\": strconv.ParseFloat: parsing \"fast\": invalid syntax\nRun '09-percentile --help' for usage.\n",
 		},
 		{
 			name:     "success",
@@ -612,99 +657,99 @@ func TestUsingExamples(t *testing.T) {
 			name:     "bad-worktree-missing",
 			binary:   "10-sync",
 			args:     []string{"--worktree", filepath.Join(dir, "missing-worktree"), "--scratch", syncScratch, "--state", syncState, "--helper", syncHelper, "--lock", filepath.Join(dir, "next-sync.lock"), "--current", syncCurrent, "assets/*.txt", "public/"},
-			status:   1,
-			expected: "error: invalid value for argument \"worktree\": \"worktree\" must reference an existing path\n",
+			status:   2,
+			expected: "error: invalid value for argument \"worktree\": \"worktree\" must reference an existing path\nRun '10-sync --help' for usage.\n",
 		},
 		{
 			name:     "bad-worktree-file",
 			binary:   "10-sync",
 			args:     []string{"--worktree", syncState, "--scratch", syncScratch, "--state", syncState, "--helper", syncHelper, "--lock", filepath.Join(dir, "next-sync.lock"), "--current", syncCurrent, "assets/*.txt", "public/"},
-			status:   1,
-			expected: "error: invalid value for argument \"worktree\": \"worktree\" must reference a directory\n",
+			status:   2,
+			expected: "error: invalid value for argument \"worktree\": \"worktree\" must reference a directory\nRun '10-sync --help' for usage.\n",
 		},
 		{
 			name:     "bad-scratch-missing",
 			binary:   "10-sync",
 			args:     []string{"--worktree", syncWorktree, "--scratch", filepath.Join(dir, "missing-scratch"), "--state", syncState, "--helper", syncHelper, "--lock", filepath.Join(dir, "next-sync.lock"), "--current", syncCurrent, "assets/*.txt", "public/"},
-			status:   1,
-			expected: "error: invalid value for argument \"scratch\": \"scratch\" must reference an existing path\n",
+			status:   2,
+			expected: "error: invalid value for argument \"scratch\": \"scratch\" must reference an existing path\nRun '10-sync --help' for usage.\n",
 		},
 		{
 			name:     "bad-scratch-file",
 			binary:   "10-sync",
 			args:     []string{"--worktree", syncWorktree, "--scratch", syncState, "--state", syncState, "--helper", syncHelper, "--lock", filepath.Join(dir, "next-sync.lock"), "--current", syncCurrent, "assets/*.txt", "public/"},
-			status:   1,
-			expected: "error: invalid value for argument \"scratch\": \"scratch\" must reference a directory\n",
+			status:   2,
+			expected: "error: invalid value for argument \"scratch\": \"scratch\" must reference a directory\nRun '10-sync --help' for usage.\n",
 		},
 		{
 			name:     "bad-scratch-not-empty",
 			binary:   "10-sync",
 			args:     []string{"--worktree", syncWorktree, "--scratch", syncScratchFull, "--state", syncState, "--helper", syncHelper, "--lock", filepath.Join(dir, "next-sync.lock"), "--current", syncCurrent, "assets/*.txt", "public/"},
-			status:   1,
-			expected: "error: invalid value for argument \"scratch\": \"scratch\" must reference an empty directory\n",
+			status:   2,
+			expected: "error: invalid value for argument \"scratch\": \"scratch\" must reference an empty directory\nRun '10-sync --help' for usage.\n",
 		},
 		{
 			name:     "bad-state-missing",
 			binary:   "10-sync",
 			args:     []string{"--worktree", syncWorktree, "--scratch", syncScratch, "--state", filepath.Join(dir, "missing.state"), "--helper", syncHelper, "--lock", filepath.Join(dir, "next-sync.lock"), "--current", syncCurrent, "assets/*.txt", "public/"},
-			status:   1,
-			expected: "error: invalid value for argument \"state\": \"state\" must reference an existing path\n",
+			status:   2,
+			expected: "error: invalid value for argument \"state\": \"state\" must reference an existing path\nRun '10-sync --help' for usage.\n",
 		},
 		{
 			name:     "bad-helper-missing",
 			binary:   "10-sync",
 			args:     []string{"--worktree", syncWorktree, "--scratch", syncScratch, "--state", syncState, "--helper", filepath.Join(dir, "missing-helper"), "--lock", filepath.Join(dir, "next-sync.lock"), "--current", syncCurrent, "assets/*.txt", "public/"},
-			status:   1,
-			expected: "error: invalid value for argument \"helper\": \"helper\" must reference an existing path\n",
+			status:   2,
+			expected: "error: invalid value for argument \"helper\": \"helper\" must reference an existing path\nRun '10-sync --help' for usage.\n",
 		},
 		{
 			name:     "bad-helper-not-exec",
 			binary:   "10-sync",
 			args:     []string{"--worktree", syncWorktree, "--scratch", syncScratch, "--state", syncState, "--helper", syncHelperPlain, "--lock", filepath.Join(dir, "next-sync.lock"), "--current", syncCurrent, "assets/*.txt", "public/"},
-			status:   1,
-			expected: "error: invalid value for argument \"helper\": \"helper\" must reference an executable path\n",
+			status:   2,
+			expected: "error: invalid value for argument \"helper\": \"helper\" must reference an executable path\nRun '10-sync --help' for usage.\n",
 		},
 		{
 			name:     "bad-lock-exists",
 			binary:   "10-sync",
 			args:     []string{"--worktree", syncWorktree, "--scratch", syncScratch, "--state", syncState, "--helper", syncHelper, "--lock", syncLockTaken, "--current", syncCurrent, "assets/*.txt", "public/"},
-			status:   1,
-			expected: "error: invalid value for argument \"lock\": \"lock\" must not reference an existing path\n",
+			status:   2,
+			expected: "error: invalid value for argument \"lock\": \"lock\" must not reference an existing path\nRun '10-sync --help' for usage.\n",
 		},
 		{
 			name:     "bad-current-missing",
 			binary:   "10-sync",
 			args:     []string{"--worktree", syncWorktree, "--scratch", syncScratch, "--state", syncState, "--helper", syncHelper, "--lock", filepath.Join(dir, "next-sync.lock"), "--current", filepath.Join(dir, "missing-current"), "assets/*.txt", "public/"},
-			status:   1,
-			expected: "error: invalid value for argument \"current\": \"current\" must reference an existing path\n",
+			status:   2,
+			expected: "error: invalid value for argument \"current\": \"current\" must reference an existing path\nRun '10-sync --help' for usage.\n",
 		},
 		{
 			name:     "bad-current-regular",
 			binary:   "10-sync",
 			args:     []string{"--worktree", syncWorktree, "--scratch", syncScratch, "--state", syncState, "--helper", syncHelper, "--lock", filepath.Join(dir, "next-sync.lock"), "--current", syncCurrentFile, "assets/*.txt", "public/"},
-			status:   1,
-			expected: "error: invalid value for argument \"current\": \"current\" must reference a symlink\n",
+			status:   2,
+			expected: "error: invalid value for argument \"current\": \"current\" must reference a symlink\nRun '10-sync --help' for usage.\n",
 		},
 		{
 			name:     "bad-workers",
 			binary:   "10-sync",
 			args:     []string{"--worktree", syncWorktree, "--workers", "many", "--scratch", syncScratch, "--state", syncState, "--helper", syncHelper, "--lock", filepath.Join(dir, "next-sync.lock"), "--current", syncCurrent, "assets/*.txt", "public/"},
-			status:   1,
-			expected: "error: invalid value for argument \"workers\": strconv.ParseInt: parsing \"many\": invalid syntax\n",
+			status:   2,
+			expected: "error: invalid value for argument \"workers\": strconv.ParseInt: parsing \"many\": invalid syntax\nRun '10-sync --help' for usage.\n",
 		},
 		{
 			name:     "bad-retries",
 			binary:   "10-sync",
 			args:     []string{"--worktree", syncWorktree, "--retries", "300", "--scratch", syncScratch, "--state", syncState, "--helper", syncHelper, "--lock", filepath.Join(dir, "next-sync.lock"), "--current", syncCurrent, "assets/*.txt", "public/"},
-			status:   1,
-			expected: "error: invalid value for argument \"retries\": strconv.ParseUint: parsing \"300\": value out of range\n",
+			status:   2,
+			expected: "error: invalid value for argument \"retries\": strconv.ParseUint: parsing \"300\": value out of range\nRun '10-sync --help' for usage.\n",
 		},
 		{
 			name:     "bad-priority",
 			binary:   "10-sync",
 			args:     []string{"--worktree", syncWorktree, "--priority", "200", "--scratch", syncScratch, "--state", syncState, "--helper", syncHelper, "--lock", filepath.Join(dir, "next-sync.lock"), "--current", syncCurrent, "assets/*.txt", "public/"},
-			status:   1,
-			expected: "error: invalid value for argument \"priority\": strconv.ParseInt: parsing \"200\": value out of range\n",
+			status:   2,
+			expected: "error: invalid value for argument \"priority\": strconv.ParseInt: parsing \"200\": value out of range\nRun '10-sync --help' for usage.\n",
 		},
 		{
 			name:   "http-and-s3",
@@ -717,8 +762,8 @@ func TestUsingExamples(t *testing.T) {
 			name:     "bad-s3-uri",
 			binary:   "11-aws",
 			args:     []string{"s3://ont-open-data"},
-			status:   1,
-			expected: "error: invalid value for argument \"files\": files: invalid S3 URI \"s3://ont-open-data\"\n",
+			status:   2,
+			expected: "error: invalid value for argument \"files\": invalid S3 URI \"s3://ont-open-data\"\nRun '11-aws --help' for usage.\n",
 		},
 		{
 			name:   "help",
@@ -730,15 +775,79 @@ func TestUsingExamples(t *testing.T) {
 			binary: "12-http",
 			args:   []string{"serve", "--help"},
 		},
+		{
+			name:   "help",
+			binary: "13-modules",
+			args:   []string{"--help"},
+		},
+		{
+			name:   "add-help",
+			binary: "13-modules",
+			args:   []string{"add", "--help"},
+		},
+		{
+			name:     "add",
+			binary:   "13-modules",
+			args:     []string{"new", "Buy milk", "--priority", "high", "-l", "home", "-v", "--notes", "@notes.txt", "--project", "chores", "-l", "shop"},
+			expected: "add project=chores verbose=true user=nobody title=\"Buy milk\" priority=high notes=\"Remember the milk.\" labels=home,shop\n",
+		},
+		{
+			name:     "add-literal-notes",
+			binary:   "13-modules",
+			args:     []string{"add", "Call", "--notes", "@@home"},
+			expected: "add project=inbox verbose=false user=nobody title=\"Call\" priority=normal notes=\"@home\" labels=\n",
+		},
+		{
+			name:     "list",
+			binary:   "13-modules",
+			args:     []string{"list", "--user", "alice"},
+			expected: "list project=inbox verbose=false user=alice\n",
+		},
+		{
+			name:     "list-import",
+			binary:   "13-modules",
+			args:     []string{"list", "--import", "notes.txt"},
+			expected: "list project=inbox verbose=false user=nobody\nimport \"Remember the milk.\"\n",
+		},
+		{
+			name:     "handler-error",
+			binary:   "13-modules",
+			args:     []string{"list", "--project", "archive"},
+			status:   1,
+			expected: "error: project \"archive\" is read-only\n",
+		},
+		{
+			name:     "bad-priority",
+			binary:   "13-modules",
+			args:     []string{"add", "Call", "--priority", "urgent"},
+			status:   2,
+			expected: "error: invalid value for argument \"priority\": unknown priority \"urgent\"\nRun '13-modules add --help' for usage.\n",
+		},
+		{
+			name:     "child-flag-before-subcommand",
+			binary:   "13-modules",
+			args:     []string{"--priority", "high", "add", "Call"},
+			status:   2,
+			expected: "error: unknown flag \"priority\"\nRun '13-modules --help' for usage.\n",
+		},
+		{
+			name:   "version",
+			binary: "13-modules",
+			args:   []string{"version"},
+		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.binary+"/"+test.name, func(t *testing.T) {
+			if !symlinks && slices.Contains(test.args, syncCurrent) {
+				t.Skip("symlinks cannot be created here")
+			}
+
 			if test.skip {
 				t.Skip("skipped on this platform")
 			}
 
-			cmd := exec.Command(filepath.Join(dir, test.binary), test.args...)
+			cmd := exec.Command(filepath.Join(dir, test.binary+exe), test.args...)
 			cmd.Dir = filepath.Join("testdata", test.binary)
 			cmd.Env = append(os.Environ(), test.env...)
 
@@ -757,8 +866,8 @@ func TestUsingExamples(t *testing.T) {
 			expected := test.expected
 			goldenPath := ""
 
-			if expected != "" && strings.Count(expected, "\n") > 1 {
-				t.Fatalf("inline expected output must be single-line: %q", test.name)
+			if expected != "" && strings.Count(expected, "\n") > 2 {
+				t.Fatalf("inline expected output must be at most two lines: %q", test.name)
 			}
 
 			if expected == "" {
@@ -773,11 +882,8 @@ func TestUsingExamples(t *testing.T) {
 				}
 			}
 
-			if test.binary == "01-minimal" && test.name == "version" {
-				expected = strings.ReplaceAll(expected, "darwin/arm64", runtime.GOOS+"/"+runtime.GOARCH)
-			}
-
-			got := string(out)
+			// The version output names the Go toolchain and platform; keep goldens portable.
+			got := goVersionLine.ReplaceAllString(string(out), "GOVERSION GOOS/GOARCH")
 			if goldenPath != "" && got != expected && updateGolden {
 				if err := os.WriteFile(goldenPath, []byte(got), 0644); err != nil {
 					t.Fatal(err)

@@ -1,0 +1,18 @@
+Usage: 13-modules add [options] <title>
+
+Adds a task to the project.
+
+Arguments:
+  <title>             Task title. (string, required)
+
+Options:
+  --priority          Task priority. (tasks.Priority, default: normal, choices: low, normal, high)
+  --notes             Task notes, or @file to read them from a file. (string)
+  -l, --labels        Labels for the task. ([]string)
+
+Options (global):
+  --project           Project to work on. (string, default: inbox)
+  -v, --[no-]verbose  Print more details. (bool)
+  --user              User running the command. (string, default: nobody)
+  --import            File of tasks to import, read by subcommands. (io.Reader)
+  --version           Show version information.

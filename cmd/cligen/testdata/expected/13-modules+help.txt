@@ -1,0 +1,14 @@
+Usage: 13-modules [options] <command>
+
+Track tasks across projects.
+
+Options:
+  --project           Project to work on. (string, default: inbox)
+  -v, --[no-]verbose  Print more details. (bool)
+  --user              User running the command. (string, default: nobody)
+  --import            File of tasks to import, read by subcommands. (io.Reader)
+
+Subcommands:
+  add, new            Adds a task to the project.
+  list                Prints the tasks of the project.
+  version             Show version information.

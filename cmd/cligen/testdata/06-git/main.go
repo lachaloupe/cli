@@ -87,6 +87,7 @@ type CommitArgs struct {
 	//cli:alias=m
 	//cli:default?=$GIT_MESSAGE
 	//cli:default=@COMMIT_EDITMSG
+	//cli:at-file
 	Message string
 
 	// Add a Signed-off-by trailer.

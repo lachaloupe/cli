@@ -1,6 +1,6 @@
-Usage: 
+Usage: 03-commands <command>
 
 Subcommands:
   login            
-  logout           
+  logout, signout  
   version          Show version information.

@@ -29,6 +29,7 @@ type Args struct {
 
 	// Send data in the request body.
 	//cli:alias=d
+	//cli:at-file
 	Data string
 
 	// Follow redirects.

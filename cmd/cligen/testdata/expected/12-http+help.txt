@@ -1,5 +1,5 @@
-Usage: 
+Usage: 12-http <command>
 
 Subcommands:
-  serve            Run the HTTP server
-  version          Show version information.
+  serve    Run the HTTP server
+  version  Show version information.
