@@ -1,11 +1,11 @@
-Usage:  <samples>
+Usage: 09-percentile [options] <samples>...
 
 Report percentiles from a set of samples
 
-Options:
-  samples          Samples to summarize. ([]float64)
-  --scale          Multiply each sample by this scale factor before reporting. (float32, default: 1)
-  --percentiles    Percentiles to report. ([]float64, default: 50,95,99)
+Arguments:
+  <samples>...   Samples to summarize. ([]float64, required)
 
-Subcommands:
-  version          Show version information.
+Options:
+  --scale        Multiply each sample by this scale factor before reporting. (float32, default: 1)
+  --percentiles  Percentiles to report. ([]float64, default: 50,95,99)
+  --version      Show version information.

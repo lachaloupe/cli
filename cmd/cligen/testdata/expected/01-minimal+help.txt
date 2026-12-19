@@ -1,9 +1,7 @@
-Usage: 
+Usage: 01-minimal [options]
 
 Run a command
 
 Options:
-  --some-flag      SomeFlag is a flag argument. (string)
-
-Subcommands:
-  version          Show version information.
+  --some-flag  SomeFlag is a flag argument. (string)
+  --version    Show version information.

@@ -37,11 +37,19 @@ type Command struct {
 	Invoke   func(context.Context, *Command) (context.Context, error)
 	Args     []*Arg
 	Commands []*Command
+	// Lookup may replace a raw value, reporting true, before files are read and the value
+	// is converted; a value it fetched is not a usage error when invalid, unless it returns
+	// ErrTyped with it. It returns false for a value it leaves alone.
 	Lookup   func(context.Context, *Arg, string) (string, bool, error)
 	Open     func(context.Context, *Arg, string) (io.Reader, bool, error)
 	Cleanups []func() error
 
-	invoke func(ctx context.Context, args []string) ([]*Command, error)
+	invoke  func(ctx context.Context, args []string) ([]*Command, error)
+	version bool // the built-in version subcommand
+
+	builtinVersion *Command // the built-in version subcommand of a root, once needed
+
+	opened []func() error // closers of what Parse opened, run by Cleanup after Cleanups
 }
 
 // Arg describes one command-line argument.
@@ -56,9 +64,19 @@ type Arg struct {
 	Choices          []string
 	Required         bool
 	Positional       int
-	Parse            func(string) (any, error)
-	Validate         func(*Arg, string) error
-	Value            any
+	// AtFile makes a value of the form @path read the content of the file at path;
+	// @@value passes a literal leading @. One trailing newline is removed from the content,
+	// except for a free-form string, which takes the file as it is: a string with Choices or
+	// Validate loses it too.
+	AtFile   bool
+	Parse    func(string) (any, error)
+	Validate func(*Arg, string) error
+	Value    any
+
+	set     bool     // set from the command line during the current parse
+	seen    bool     // the arg has been through a Parse
+	initial any      // the Value the caller set before the first Parse
+	created []string // directories that mkdir created during the current parse, parents first
 }
 
 // EnumChoices returns the set of allowed enum strings for a value, plus any
@@ -134,7 +152,7 @@ func (arg Arg) parse(s, kind string) (any, error) {
 			r = i
 		}
 	case "int":
-		if i, err := strconv.ParseInt(s, 10, 64); err != nil {
+		if i, err := strconv.ParseInt(s, 10, strconv.IntSize); err != nil {
 			return nil, err
 		} else {
 			r = int(i)
@@ -164,7 +182,7 @@ func (arg Arg) parse(s, kind string) (any, error) {
 			r = u
 		}
 	case "uint":
-		if u, err := strconv.ParseUint(s, 10, 64); err != nil {
+		if u, err := strconv.ParseUint(s, 10, strconv.IntSize); err != nil {
 			return nil, err
 		} else {
 			r = uint(u)
@@ -232,6 +250,12 @@ func (arg Arg) parse(s, kind string) (any, error) {
 	return r, nil
 }
 
+// Given reports whether the argument was given on the command line by the last Parse. A
+// slice cleared with [] is given, with a nil Value.
+func (arg *Arg) Given() bool {
+	return arg.set
+}
+
 // Missing reports whether a required argument is still unset.
 func (arg *Arg) Missing() bool {
 	if !arg.Required {
@@ -248,9 +272,9 @@ func (arg *Arg) Missing() bool {
 
 	n := reflect.ValueOf(arg.Value).Len()
 
-	if arg.Positional < 0 {
-		return n == 0
+	if arg.Positional > 0 {
+		return n < arg.Positional
 	}
 
-	return n != max(1, arg.Positional)
+	return n == 0
 }

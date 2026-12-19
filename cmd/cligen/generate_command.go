@@ -76,12 +76,17 @@ func (gen *Generator) generateCommand(w io.Writer, cmd *Command) error {
 				fmt.Fprintf(w, "Aliases:%#v,\n", arg.Aliases)
 			}
 
-			if !arg.Native() {
-				s := strings.TrimPrefix(arg.Type, "[]")
+			if arg.AtFile {
+				fmt.Fprintln(w, "AtFile: true,")
+			}
+
+			if !arg.Native {
+				s := strings.TrimPrefix(arg.GoType, "[]")
 
 				fmt.Fprintln(w, "Parse: func(s string) (any, error) {")
 				fmt.Fprintf(w, "var v %s\n", s)
-				fmt.Fprintln(w, "return v, any(&v).(encoding.TextUnmarshaler).UnmarshalText([]byte(s))")
+				fmt.Fprintf(w, "err := any(&v).(%s.TextUnmarshaler).UnmarshalText([]byte(s))\n", gen.qualify("encoding", "encoding"))
+				fmt.Fprintln(w, "return v, err")
 				fmt.Fprintln(w, "},")
 			}
 
@@ -158,7 +163,7 @@ func (gen *Generator) generateCommand(w io.Writer, cmd *Command) error {
 				choices := arg.Choices
 				if arg.LookupEnum {
 					fmt.Fprintln(w, "Choices: cli.EnumChoices(func() any {")
-					fmt.Fprintf(w, "var v %s\n", strings.TrimPrefix(arg.Type, "[]"))
+					fmt.Fprintf(w, "var v %s\n", strings.TrimPrefix(arg.GoType, "[]"))
 					fmt.Fprintln(w, "return &v")
 					fmt.Fprint(w, "}()")
 					for _, choice := range choices {
@@ -174,9 +179,14 @@ func (gen *Generator) generateCommand(w io.Writer, cmd *Command) error {
 				}
 			}
 
-			validates := arg.Validates
+			// Path checks run last: with mkdir they create a directory, which a value the
+			// other checks reject must not leave behind.
+			validates := slices.DeleteFunc(slices.Clone(arg.Validates), func(v string) bool { return v == "cli.PathValidate" })
 			if arg.Validate != "" {
 				validates = append(validates, arg.Validate)
+			}
+			if slices.Contains(arg.Validates, "cli.PathValidate") {
+				validates = append(validates, "cli.PathValidate")
 			}
 
 			switch len(validates) {
@@ -240,10 +250,18 @@ func (gen *Generator) generateCommandInvoke(w io.Writer, cmd *Command) error {
 			fmt.Fprintf(w, "s := %s{}\n", cmd.Struct)
 		}
 
-		for _, arg := range cmd.Args {
+		// Args are read by position, as they are declared above: by name, a positional could
+		// match the alias of a flag.
+		for i, arg := range cmd.Args {
 			fmt.Fprintln(w, "")
-			fmt.Fprintf(w, "if p := cmd.Get(%q); p != nil && p.Value != nil {\n", arg.Flag)
-			fmt.Fprintf(w, "s.%s = p.Value.(%s)\n", arg.Name, arg.Type)
+			fmt.Fprintf(w, "if p := cmd.Args[%d]; p.Value != nil {\n", i)
+			fmt.Fprintf(w, "s.%s = p.Value.(%s)\n", arg.Name, arg.GoType)
+
+			// A slice cleared with [] replaces the value New gave it.
+			if strings.HasPrefix(arg.Type, "[]") && cmd.NewExpr != nil {
+				fmt.Fprintln(w, "} else if p.Given() {")
+				fmt.Fprintf(w, "s.%s = nil\n", arg.Name)
+			}
 			fmt.Fprintln(w, "}")
 		}
 	}
@@ -254,18 +272,28 @@ func (gen *Generator) generateCommandInvoke(w io.Writer, cmd *Command) error {
 			return err
 		}
 
-		gen.Imports["errors"] = ""
 		fmt.Fprintln(w, "")
 
-		if cmd.Struct == "" {
-			fmt.Fprintf(w, "err := errors.Join((%s)(ctx), cmd.Cleanup())\n", expr)
-		} else {
-			fmt.Fprintf(w, "err := errors.Join((%s)(ctx, s), cmd.Cleanup())\n", expr)
+		call := fmt.Sprintf("(%s)(ctx)", expr)
+		if cmd.Struct != "" {
+			call = fmt.Sprintf("(%s)(ctx, s)", expr)
 		}
 
-		fmt.Fprintln(w, "if err != nil {")
-		fmt.Fprintln(w, "return ctx, err")
-		fmt.Fprintln(w, "}")
+		// Resources opened while parsing, such as io.Reader args, stay open until the
+		// last handler returns: subcommands can read their parents' args.
+		if cmd.HandlerResult {
+			fmt.Fprintf(w, "next, err := %s\n", call)
+			fmt.Fprintln(w, "if err != nil {")
+			fmt.Fprintln(w, "return ctx, err")
+			fmt.Fprintln(w, "}")
+			fmt.Fprintln(w, "if next != nil {")
+			fmt.Fprintln(w, "ctx = next")
+			fmt.Fprintln(w, "}")
+		} else {
+			fmt.Fprintf(w, "if err := %s; err != nil {\n", call)
+			fmt.Fprintln(w, "return ctx, err")
+			fmt.Fprintln(w, "}")
+		}
 	}
 
 	fmt.Fprintln(w, "")

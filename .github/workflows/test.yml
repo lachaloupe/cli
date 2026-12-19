@@ -32,21 +32,40 @@ jobs:
             exit 1
           fi
 
+          # go install of cmd/cligen at the tag needs the lines that make sum writes.
+          for line in "github.com/lachaloupe/cli $VERSION h1:" "github.com/lachaloupe/cli $VERSION/go.mod h1:"; do
+            if ! grep -Fq "$line" cmd/cligen/go.sum; then
+              echo "expected to find '$line' in cmd/cligen/go.sum: run make sum"
+              exit 1
+            fi
+          done
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: cmd/cligen/go.mod
+
+      - name: Check the go.sum lines match the tagged commit
+        working-directory: cmd/cligen
+        env:
+          GOTELEMETRY: off
+        run: |
+          go run ./internal/modsum
+          if ! git diff --exit-code go.sum; then
+            echo "cmd/cligen/go.sum does not match this commit: run make sum after the last change"
+            exit 1
+          fi
+
   test:
-    name: ${{ matrix.name }}
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.module }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: root
-            module: .
-            goflags: ""
-            gowork: ""
-          - name: cligen
-            module: cmd/cligen
-            goflags: -mod=mod
-            gowork: off
+        os: [ubuntu-latest, windows-latest]
+        # In cmd/cligen, the workspace (go.work) provides the runtime from this checkout,
+        # so cligen is tested against it rather than the last published version.
+        module: [., cmd/cligen]
     defaults:
       run:
         working-directory: ${{ matrix.module }}
@@ -61,7 +80,26 @@ jobs:
 
       - name: Run tests
         env:
-          GOFLAGS: ${{ matrix.goflags }}
-          GOWORK: ${{ matrix.gowork }}
           GOTELEMETRY: off
         run: go test ./...
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Vet and staticcheck
+        env:
+          GOTELEMETRY: off
+        run: make lint
+
+      - name: Check for known vulnerabilities
+        env:
+          GOTELEMETRY: off
+        run: make vuln

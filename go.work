@@ -1,8 +1,11 @@
-go 1.26.3
+go 1.27.4
 
-toolchain go1.26.3
+toolchain go1.27.4
 
 use (
 	.
 	./cmd/cligen
 )
+
+// cmd/cligen may require a cli version that is not published yet.
+replace github.com/lachaloupe/cli v0.2.0 => ./

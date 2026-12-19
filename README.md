@@ -13,11 +13,13 @@ Handlers and subcommands can live in the same package as the root command or in 
 
 ```bash
 # runtime dependency used by the generated CLI
-go get github.com/lachaloupe/cli@v0.1.5
+go get github.com/lachaloupe/cli@v0.2.0
 
 # tool-only dependency used by go generate
-go get -tool github.com/lachaloupe/cli/cmd/cligen@v0.1.5
+go get -tool github.com/lachaloupe/cli/cmd/cligen@v0.2.0
 ```
+
+`cligen` can also be installed as a standalone binary with `go install github.com/lachaloupe/cli/cmd/cligen@<version>`.
 
 ## Quick start
 
@@ -69,6 +71,7 @@ See [01-minimal](./cmd/cligen/testdata/01-minimal).
 Start with a `cli.Command` and a handler.
 If the handler takes an argument struct, `cligen` inspects that struct and turns its fields into flags or positional arguments.
 Comments become help text.
+A handler's doc comment that follows the Go convention loses the handler name: `// Remove removes files.` becomes `Removes files.`, but so can an imperative one, when the word after the name reads as a verb: `// Remove stale caches.` is kept, while `// Remove caches older than a week.` becomes `Caches older than a week.`; set `Help:` on the command to word it yourself.
 Then `CLI.Main()` runs the generated parser and calls your handler.
 
 The generator resolves handler symbols across imported packages too, which makes it easy to split larger CLIs into modules without giving up generated parsing.
@@ -130,8 +133,8 @@ becomes a CLI like:
 
 This is the core model:
 
-- any struct fields become CLI typed inputs (not just exported ones)
-- field names become kebab-case flags
+- any struct fields become CLI typed inputs, unexported ones too when the struct is in the package of the generated file (from another package, only exported fields can be set)
+- field names become kebab-case flags: `DryRun` is `--dry-run`, `HTTPServer` is `--http-server`, and an initialism keeps a plural or version suffix, as in `UserIDs` (`--user-ids`) and `IPv6` (`--ipv6`)
 - fields can be made positional by using the `//cli:arg` directive
 - comments become help text
 
@@ -146,7 +149,7 @@ These directives shape the generated CLI.
 | Directive | Meaning |
 | --- | --- |
 | `//cli:arg` | Make the field positional. A scalar consumes one value. A slice consumes the remaining values. |
-| `//cli:arg=N` | Make the field positional and consume exactly `N` values. |
+| `//cli:arg=N` | Make the field positional and consume exactly `N` values; an optional one may be left out, but not given fewer. |
 | `//cli:arg=-1` | For slice fields, consume all remaining positional values. |
 | `//cli:required` | Require the argument to be present. |
 | `//cli:alias=x` | Add a short or alternate name. On command handlers, it adds a command alias. |
@@ -155,6 +158,9 @@ These directives shape the generated CLI.
 | `//cli:enum` | Discover enum choices from `Strings() []string`. |
 | `//cli:enum=value` | Add an allowed enum choice. |
 | `//cli:path=...` | Apply path validation to `string` and `[]string` fields. |
+| `//cli:at-file` | Accept `@path` to read the value from a file (`@@` passes a literal `@`). |
+
+Unknown directives are rejected by `cligen`, so a typo such as `//cli:requried` fails generation instead of being ignored.
 
 ### Path directives
 
@@ -164,16 +170,16 @@ These directives shape the generated CLI.
 | `//cli:path=not-exists` | Path must not exist. |
 | `//cli:path=dir` | Path must be a directory. |
 | `//cli:path=file` | Path must be a regular file. |
-| `//cli:path=mkdir` | Create the parent directory before validation. With `dir`, create the directory itself. Mode defaults to 755. |
+| `//cli:path=mkdir` | Create the parent directory once the other path checks pass. With `dir`, create the directory itself, before the checks. A command line that fails removes the empty directories it created. Mode defaults to 755. |
 | `//cli:path=mkdir:700` | Same as `mkdir` with a custom octal permission mode. |
 | `//cli:path=symlink` | Path must be a symlink. |
 | `//cli:path=abs` | Path must be absolute. |
 | `//cli:path=rel` | Path must be relative. |
-| `//cli:path=exec` | Path must be executable. |
+| `//cli:path=exec` | Path must be an executable file, not a directory. |
 | `//cli:path=clean` | Path must not backtrack outside its lexical root. |
 | `//cli:path=empty` | Path must be an empty directory. |
 | `//cli:path=glob` | Value must be a valid glob pattern. |
-| `//cli:path=.ext` | Path must use one of the allowed file extensions. |
+| `//cli:path=.ext` | Path must use one of the allowed file extensions. The case is ignored on purpose, so `.jpg` accepts a camera's `IMG_0001.JPG` on every system, and `.c` accepts `main.C` too; an extension may have several dots, as `.tar.gz`. |
 
 See [07-cp](./cmd/cligen/testdata/07-cp).
 
@@ -212,7 +218,8 @@ Built-in scalar types are parsed automatically, and so are slices of those types
 Types supporting the `encoding.TextUnmarshaler` interface are supported too, which makes common standard-library types work out of the box.
 
 For generated CLIs, that `encoding.TextUnmarshaler` path is the expected extension point for non-native field types.
-If a generated field uses a custom type that does not implement `encoding.TextUnmarshaler`, model it as a native field instead or define a manual `cli.Arg.Parse` hook on a handwritten `cli.Command`.
+`cligen` rejects a field whose type is neither native nor implements `encoding.TextUnmarshaler` (on its pointer), so this is caught at generation time.
+Such types may be declared in any package, including the package of an args struct imported from elsewhere.
 
 Examples include:
 
@@ -233,6 +240,8 @@ See [05-curl](./cmd/cligen/testdata/05-curl).
 Slices are first-class CLI inputs.
 
 - slice flags append one value per occurrence
+- the first value given on the command line replaces the slice default
+- a slice flag value in brackets is a CSV list that replaces the values given before it: `--tag '[b,c]'`, or `--tag '[]'` to clear the slice; positional values are always taken literally
 - slice positional arguments can consume the remaining values
 - slice defaults use CSV syntax
 
@@ -251,15 +260,25 @@ Common forms are supported:
 ./app --name=alice
 ./app -v
 ./app -v=false
-./app -- -1 -2
+./app --no-v
+./app -- -dash-file.txt
 ```
 
-`--` stops flag parsing, which is useful when positional values start with `-`.
+- Flags and positional values can be mixed in any order: `./app pattern . -i` works even when the last positional takes all remaining values.
+- `--` stops flag parsing, which is useful when positional values start with `-`.
+- A lone `-` is a value (conventionally stdin), and so is a negative number such as `-5`, unless a flag with that name exists.
+- A positional argument is not a flag: before v0.2.0, `--src in.txt` set a positional `src`; now it is an unknown flag, and the value goes in its position.
+- A flag that takes a value takes the next token as its value, unless that token is `--` or one of the command's flags, which reports the value as missing. Any other token is the value, even one that starts with a dash: `--output -x` sets output to `-x`, so a mistyped flag after it, as in `--output --verbsoe`, is not reported. Write `--output=--x` to make such a value explicit.
+- A bool flag takes a following `true` or `false` as its value (`-v false`). Other bool spellings such as `1` or `t` are left as positional values, so write them inline (`-v=1`); an inline value must be a valid bool.
+- Values are resolved only once the whole command line has been parsed, in the order they were given: files and URLs are read, `Lookup` and `Open` run, values are converted and validated, and `//cli:path=mkdir` creates directories. So `-h`, `--version`, a missing subcommand or required argument, or a usage error such as an unknown flag anywhere on the line is reported before anything is fetched, opened or created, and before an invalid value earlier on the line. An invalid value, such as `abc` for an int, is only found as it is resolved: values given before it have been resolved by then, except those of `//cli:path=mkdir` args, which are resolved last, after the defaults of other args, so that no directory is created for a command line that fails.
+- Only the values that are kept are resolved: a flag given twice resolves its last value only, and a bracketed slice list resolves only its own items and the values after it.
+- `--help`/`-h` print help to stdout; `--version` prints the version when `cli.Version` is set.
+- A command that has subcommands, run without one, prints an error and the help to stderr and exits with status 2, before any value is resolved. A subcommand name is taken as the subcommand once the required positional values are given, so optional positionals do not hide the subcommands.
 
 ## Commands and handler shapes
 
 Commands are declared as a tree.
-A handler may take only `context.Context`, or `context.Context` plus an args struct.
+A handler may take only `context.Context`, or `context.Context` plus an args struct, and returns an `error`, or a `context.Context` and an `error` to pass a context on to its subcommands (see [Parent handlers](#parent-handlers)).
 
 ```go
 var CLI = cli.Command{
@@ -286,9 +305,29 @@ That gives you a command tree such as:
 ./app logout
 ```
 
-Parent command flags stay available under subcommands, which lets you define global flags once at the root and reuse them across the tree.
+Parent command flags are inherited: they are accepted anywhere after the command that defines them, including after a subcommand, so `./app login --verbose` works for a `--verbose` flag declared on the root.
+A child cannot declare a flag (or alias, or `--no-` form) that an ancestor already declares; `cligen` reports the conflict.
+Help lists inherited flags under "Options (global)" or "Options (from <command>)".
+
+Command aliases come from `//cli:alias=` on the handler or from an `Aliases` field on the command literal.
 
 See [03-commands](./cmd/cligen/testdata/03-commands).
+
+### Parent handlers
+
+A command with subcommands is never the command that runs: invoking it alone prints an error and its help to stderr and exits with status 2.
+Its handler, if it has one, runs before the handler of the subcommand, for every command along the matched path.
+Use it for shared setup or validation.
+
+A parent handler can also return a context, which is passed on to its subcommands, for example to hand them a client or logger:
+
+```go
+func Root(ctx context.Context, args RootArgs) (context.Context, error) {
+	return context.WithValue(ctx, userKey{}, args.User), nil
+}
+```
+
+See [13-modules](./cmd/cligen/testdata/13-modules).
 
 Command trees can be split across packages too.
 For example, a root command in `main` can wire subcommands to handlers such as `image.RunLs` or `container.RunRm`, and `cligen` will load the arg structs from those imported packages.
@@ -308,7 +347,7 @@ That means a subcommand can reach back to any parent's args.
 When a command has both an args struct and subcommands, `cligen` generates a typed helper:
 
 ```go
-// Generated by cligen for the root DockerArgs.
+// DockerArgsFrom returns the parsed DockerArgs of the / command.
 func DockerArgsFrom(ctx context.Context) DockerArgs {
 	return ctx.Value(cli.Args("/")).(DockerArgs)
 }
@@ -326,7 +365,13 @@ func RunImageLs(ctx context.Context, args image.LsArgs) error {
 }
 ```
 
-See [04-docker](./cmd/cligen/testdata/04-docker).
+The helper is named after the struct and generated in the package of the command tree, also when the struct comes from another package (`RootArgsFrom` returning `tasks.RootArgs`).
+When structs of the same name from different packages both need a helper, each helper from another package is also named after its package (`ImageArgsFrom` for `image.Args`, `ContainerArgsFrom` for `container.Args`).
+It is not generated when the same struct is used by several commands with subcommands, as it would be ambiguous; use `ctx.Value(cli.Args(path))` there.
+Code may use a helper before it is first generated: `cligen` tolerates the resulting type errors.
+If code uses a helper that is not generated, or that now returns another struct after a struct of the same name was added, `cligen` reports which name to use instead.
+
+See [04-docker](./cmd/cligen/testdata/04-docker) and [13-modules](./cmd/cligen/testdata/13-modules).
 
 ## Standard IO
 
@@ -349,27 +394,31 @@ ctx = cli.WithStdout(ctx, &out)
 cmds, err := cmd.Run(ctx, []string{"--name", "alice"})
 ```
 
+Unlike `Main`, `Run` prints neither help nor the version: it returns `cli.ErrHelp` or `cli.ErrVersion`, and the caller prints `cli.Help(cmds)` or calls `cli.RunVersion(ctx)` itself.
+
 See [08-head](./cmd/cligen/testdata/08-head).
 
 ## Defaults
 
 Defaults live next to the field.
 
-You can provide more than one `//cli:default=...` directive.
-They are evaluated in order, and the first one that expands to a non-empty value is used.
+Defaults apply only when the argument is not given on the command line, so a default has no side effect (file reads, `//cli:path=mkdir`) when it is overridden.
+
+You can provide more than one default directive.
+They are evaluated in order: a strict `//cli:default=` is always used once reached, while an optional `//cli:default?=` is skipped when an environment variable it references is unset or empty. So only the last default may be strict: cligen rejects a default after a strict one, which would never be used.
 This is mainly useful for environment-based fallbacks.
 
 For example:
 
 ```go
-//cli:default=$XDG_DATA_HOME/my-app
+//cli:default?=$XDG_DATA_HOME/my-app
 //cli:default=$HOME/.local/share/my-app
 DataDir string
 ```
 
 If `XDG_DATA_HOME` is set and not empty, it wins.
-Otherwise `HOME` is tried next.
-If neither expands to a non-empty value, no default is applied.
+Otherwise `HOME` is used.
+A default that expands to an empty string is not applied.
 
 ### Strict vs optional expansion
 
@@ -412,15 +461,21 @@ See [09-percentile](./cmd/cligen/testdata/09-percentile).
 
 ## Value resolution
 
-Before parsing, raw values can be resolved.
-By default:
+Before parsing, raw values can be resolved:
 
-- `@path` reads from a file
-- `//cli:default=$NAME` expands an environment variable
+- `//cli:default=$NAME` expands an environment variable; `$$` is a literal `$`
+- with `//cli:at-file`, `@path` reads the value from a file
+
+For fields other than free-form strings (other types, enums and validated values such as paths), one trailing newline is removed from the file contents, so `echo 5 > n.txt` works with `--count @n.txt`.
+
+Reading `@path` is opt-in per field, so values such as `@alice` or `@types/node` are passed through unchanged elsewhere.
+A default starting with `@` on a field without `//cli:at-file` is rejected by `cligen`; write `@@` for a literal `@`, as in `//cli:default=@@here`, which gives `@here` without turning on file reads. On a command with its own `Lookup`, the default reaches it as written, `@@here`, as a typed value would. On an `//cli:at-file` field, `@@` gives a literal `@` too.
+`cligen` cannot see a `@` that a default takes from the environment, such as `//cli:default=$TOKEN` with `TOKEN=@/run/secrets/token`: before v0.2.0 it read the file, and now it is a literal value unless the field has `//cli:at-file`.
 
 ```go
 //cli:default?=$GIT_MESSAGE
 //cli:default=@COMMIT_EDITMSG
+//cli:at-file
 Message string
 ```
 
@@ -434,7 +489,7 @@ This makes flows like these possible:
 ./app commit
 ```
 
-Note: use `@@value` to pass a literal leading `@`.
+Note: on an `//cli:at-file` field, use `@@value` to pass a literal leading `@`.
 
 See [06-git](./cmd/cligen/testdata/06-git).
 
@@ -444,7 +499,7 @@ See [06-git](./cmd/cligen/testdata/06-git).
 Values can point to:
 
 - a local file
-- `-` for stdin
+- `-` for stdin, which only one argument may read: a second `-` is a usage error when the user typed the first, and an error in the CLI's declarations, exit status 1, when two defaults clash
 - `file://`, `http://`, or `https://` URLs
 - `s3://` URLs when generated with the AWS provider
 
@@ -453,6 +508,10 @@ Values can point to:
 ./app -
 ./app https://example.com/file.txt
 ```
+
+HTTP downloads fail when the response headers, or then any read of the body, take more than 30 seconds.
+
+Readers are closed once the last handler in the command path returns, so a subcommand can read a parent's `io.Reader` arg through `XxxFrom(ctx)`.
 
 See [08-head](./cmd/cligen/testdata/08-head).
 
@@ -488,6 +547,12 @@ Hook values may be plain function names, function literals, or expressions that 
 | `New` | Build the initial args value before defaults and user input are applied. |
 | `Lookup` | Rewrite raw string values before built-in resolution and parsing. |
 | `Open` | Rewrite raw values for `io.Reader` fields before file or URL resolution. |
+
+`Main` exits with status 2 for invalid command-line input and 1 for other errors, including values that cannot be read, such as a missing file or a failed HTTP request, invalid content read from a file, a URL or `Lookup`, and invalid defaults, such as one taken from an environment variable that holds a bad value.
+A handler can report invalid input the same way, such as flags that cannot be combined, by returning a `*cli.ArgError` or `*cli.ParseError`; wrap any other error it gets from parsing so that it is not taken for one.
+A handler that returns `cli.ErrHelp` itself, unwrapped, makes `Main` print the help of the command and exit with status 0.
+An error from `Lookup` or `Open` counts as a failure to read the value; return `cli.InvalidValue(err)` for invalid input instead, such as a malformed reference.
+A value that `Lookup` replaces counts as fetched; return it with `cli.ErrTyped` when it stands for what the user typed, such as an escaped literal, so that an invalid one is a usage error.
 
 ### `Context`
 
@@ -560,7 +625,7 @@ See [12-http](./cmd/cligen/testdata/12-http).
 `Lookup` rewrites raw string values before built-in parsing runs.
 In practice, this is a string value provider hook.
 
-The built-in resolver already handles `@path` file reads.
+The built-in resolver already handles `@path` file reads on `//cli:at-file` fields.
 `Lookup` exists for cases where the raw value should come from somewhere else before it is parsed into the target Go type.
 
 The main shipped example is the AWS provider.
@@ -572,6 +637,7 @@ When you generate with `--provider aws`, `cligen` installs a resolver under the 
 ```
 
 Provider-generated lookup hooks are installed on every command in the generated tree, so subcommands get the same behavior as the root command.
+They resolve `@aws:` on every argument, with or without `//cli:at-file`; write `@@aws:` for a literal `@aws:` value.
 
 See [11-aws](./cmd/cligen/testdata/11-aws).
 
@@ -644,9 +710,9 @@ cmd := cli.Command{
 }
 ```
 
-## Built-in version command
+## Built-in version
 
-If `cli.Version` is set, generated CLIs add a root `version` command automatically.
+If `cli.Version` is set, generated CLIs accept `--version`, and a root with subcommands and no positional arguments also gets a `version` subcommand.
 
 It is meant to be injected at build time:
 
@@ -657,18 +723,20 @@ go build -ldflags="-X github.com/lachaloupe/cli.Version=v1.2.3"
 Then:
 
 ```bash
-./app version
+./app --version
+./app version     # when the root has subcommands and no positionals
 ```
 
 prints:
 
 ```text
-go1.26.3 darwin/arm64
 v1.2.3
+go1.27.4 darwin/arm64
 ```
 
-If `cli.Version` is empty, no built-in version command is added.
-If your CLI already defines its own `version` command, that one is kept.
+The version is printed without running any handler.
+If `cli.Version` is empty, neither is added.
+If your CLI already defines its own `version` flag or command, that one is kept; with its own `version` command, `--version` is not added either.
 
 See [01-minimal](./cmd/cligen/testdata/01-minimal).
 
@@ -686,12 +754,14 @@ Templates receive:
 - `.Command` for the current command definition
 - `.Commands` for the matched command path
 - `.Current` for the current command's arguments
-- `.Sections` for the argument sections from leaf to root
+- `.Sections` for the argument sections from leaf to root; ancestor sections only list their options, which are inherited
+- `.Subcommands` for the current command's subcommands
+- `.Width` for the width of the label column
 
-Argument sections expose `.Command`, `.Current`, `.Global`, `.Args`, `.Positionals`, and `.Options`. Arguments expose `.Name`, `.Type`, `.Help`, `.Default`, `.Defaults`, `.Choices`, `.Labels`, `.Option`, and `.Arg` for the original argument definition.
+Argument sections expose `.Command`, `.Current`, `.Global`, `.Args`, `.Positionals`, and `.Options`. Arguments expose `.Name`, `.Label` (such as `-v, --[no-]verbose` or `[<paths>...]`), `.Aliases`, `.Type`, `.Help`, `.Defaults`, `.Choices`, `.Labels`, `.Required`, `.Option`, and `.Arg` for the original argument definition. Subcommands expose `.Name`, `.Label` (with aliases), `.Help` (the first sentence), and `.Command`.
 
 ```go
-const serveTemplate = `{{define "argDetail"}}{{.Help}} ({{.Type}}{{if .Default}}, default: {{.Default}}{{else if .Defaults}}, default: {{range $i, $default := .Defaults}}{{if $i}} | {{end}}{{$default}}{{end}}{{end}}{{if .Choices}}, choices: {{range $i, $choice := .Choices}}{{if $i}}, {{end}}{{$choice}}{{end}}{{end}}{{if .Labels}}, labels: {{range $i, $label := .Labels}}{{if $i}}, {{end}}{{$label}}{{end}}{{end}}){{end}}{{.Usage}}{{if .Command.Help}}
+const serveTemplate = `{{define "argDetail"}}{{.Help}} ({{.Type}}{{if .Defaults}}, default: {{range $i, $default := .Defaults}}{{if $i}} | {{end}}{{$default}}{{end}}{{end}}{{if .Choices}}, choices: {{range $i, $choice := .Choices}}{{if $i}}, {{end}}{{$choice}}{{end}}{{end}}){{end}}{{.Usage}}{{if .Command.Help}}
 
 {{.Command.Help}}{{end}}{{if .Current.Options}}
 
@@ -740,7 +810,7 @@ Their checked-in `main.cli.go` files must match freshly generated output.
 
 | Example | What it showcases |
 | --- | --- |
-| [01-minimal](./cmd/cligen/testdata/01-minimal) | Smallest generated CLI, help text, built-in version command |
+| [01-minimal](./cmd/cligen/testdata/01-minimal) | Smallest generated CLI, help text, built-in `--version` flag |
 | [02-simple](./cmd/cligen/testdata/02-simple) | Positional arguments, required values, aliases, defaults |
 | [03-commands](./cmd/cligen/testdata/03-commands) | Subcommands, command aliases, `Context` hook with `slog` |
 | [04-docker](./cmd/cligen/testdata/04-docker) | Larger command tree, inherited root flags, fixed and trailing positionals |
@@ -752,6 +822,7 @@ Their checked-in `main.cli.go` files must match freshly generated output.
 | [10-sync](./cmd/cligen/testdata/10-sync) | Rich path validation across many path labels |
 | [11-aws](./cmd/cligen/testdata/11-aws) | AWS provider, S3-backed readers |
 | [12-http](./cmd/cligen/testdata/12-http) | Expression-based `Handler` hook with built-in HTTP serving |
+| [13-modules](./cmd/cligen/testdata/13-modules) | Handlers and types from another package, renamed `cli` import, inherited flags, context-returning parent handler, `//cli:at-file` |
 
 Run the end-to-end example suite with:
 
@@ -759,3 +830,20 @@ Run the end-to-end example suite with:
 cd cmd/cligen
 go test -run TestUsingExamples -v
 ```
+
+## Development
+
+The `Makefile` runs everything with the local Go toolchain, or in a `golang` container matching `go.mod` when Go is not installed, so Docker is enough to work on this repository:
+
+```bash
+make test       # all tests
+make golden     # rewrite golden files and testdata *.cli.go after an intended change
+make generate   # regenerate cmd/cligen/main.cli.go
+make lint       # go vet and staticcheck
+make vuln       # govulncheck
+make coverage   # write coverage.html
+make shell      # a shell in the Go container
+```
+
+Set `DOCKER=1` to use the container even when Go is installed.
+The container runs as your user and shares the module and build caches with a local Go install (`~/go/pkg/mod`, `~/.cache/go-build`).

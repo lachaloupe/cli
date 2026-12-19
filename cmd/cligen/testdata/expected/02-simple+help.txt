@@ -1,14 +1,14 @@
-Usage:  <pattern> <paths>
+Usage: 02-simple [options] <pattern> [<paths>...]
 
 Simple version of grep
 
-Options:
-  pattern          Pattern to search for. (string)
-  paths            Files or directories to search in. ([]string)
-  --[no-]ignore-case Match case-insensitively. (bool, default: false)
-  --[no-]invert-match Search for pattern that do not match instead. (bool, default: false)
-  --[no-]recursive Search recursively in directories. (bool, default: false)
-  --max-count      Stop after this many matches. (uint, default: 10)
+Arguments:
+  <pattern>                 Pattern to search for. (string, required)
+  [<paths>...]              Files or directories to search in. ([]string)
 
-Subcommands:
-  version          Show version information.
+Options:
+  -i, --[no-]ignore-case    Match case-insensitively. (bool)
+  -v, --[no-]invert-match   Search for pattern that do not match instead. (bool)
+  -R, -r, --[no-]recursive  Search recursively in directories. (bool)
+  -m, --max-count           Stop after this many matches. (uint, default: 10)
+  --version                 Show version information.
