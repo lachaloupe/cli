@@ -8,4 +8,4 @@ use (
 )
 
 // cmd/cligen may require a cli version that is not published yet.
-replace github.com/lachaloupe/cli v0.2.0 => ./
+replace github.com/lachaloupe/cli v0.3.0 => ./

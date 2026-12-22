@@ -12,7 +12,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
 	github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.51.3
 	github.com/aws/aws-sdk-go-v2/service/ssm v1.84.3
-	github.com/lachaloupe/cli v0.2.0
+	github.com/lachaloupe/cli v0.3.0
 )
 
 require (
@@ -31,10 +31,10 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.8 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sts v1.55.0 // indirect
 	github.com/aws/smithy-go v1.28.11 // indirect
-	github.com/lachaloupe/cli/cmd/cligen v0.2.0 // indirect
-	golang.org/x/mod v0.43.0 // indirect
+	github.com/lachaloupe/cli/cmd/cligen v0.3.0 // indirect
+	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/tools v0.53.0 // indirect
+	golang.org/x/tools v0.54.0 // indirect
 )
 
 tool github.com/lachaloupe/cli/cmd/cligen
