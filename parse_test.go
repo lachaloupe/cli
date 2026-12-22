@@ -2656,3 +2656,58 @@ func TestFetchedValueNotShownUnquoted(t *testing.T) {
 		t.Errorf("got %v, want an error that does not show the value", err)
 	}
 }
+
+func TestRest(t *testing.T) {
+	run := func() *Command {
+		return &Command{Path: "/", Args: []*Arg{
+			{Name: "image", Type: "string", Positional: 1, Required: true},
+			{Name: "command", Type: "[]string", Positional: -1, Rest: true},
+			{Name: "rm", Type: "bool"},
+			{Name: "name", Type: "string"},
+		}}
+	}
+	for _, test := range []struct {
+		name    string
+		args    []string
+		command []string
+		rm      bool
+		image   string
+		err     string
+	}{
+		{"flags before", []string{"--rm", "--name", "x", "alpine", "sh"}, []string{"sh"}, true, "alpine", ""},
+		{"flags after are the command's", []string{"alpine", "sh", "-c", "--rm", "--name", "-h", "--"}, []string{"sh", "-c", "--rm", "--name", "-h", "--"}, false, "alpine", ""},
+		{"flags before its first value are the command's", []string{"alpine", "--rm", "sh", "--rm"}, []string{"sh", "--rm"}, true, "alpine", ""},
+		{"-- still works", []string{"alpine", "--", "--rm"}, []string{"--rm"}, false, "alpine", ""},
+		{"none", []string{"alpine"}, nil, false, "alpine", ""},
+		{"help before", []string{"-h", "alpine", "sh"}, nil, false, "", "help"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cmd := run()
+			_, err := cmd.Parse(context.Background(), test.args)
+			if test.err != "" {
+				if err == nil || !strings.Contains(err.Error(), test.err) {
+					t.Fatalf("got %v, want %s", err, test.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			command, _ := cmd.Get("command").Value.([]string)
+			if !slices.Equal(command, test.command) || (cmd.Get("rm").Value == true) != test.rm || cmd.Get("image").Value != test.image {
+				t.Errorf("got image=%v command=%q rm=%v", cmd.Get("image").Value, command, cmd.Get("rm").Value)
+			}
+		})
+	}
+
+	// A Rest positional alone: the flags before its first value are the command's, those after it its values.
+	cmd := &Command{Path: "/", Args: []*Arg{{Name: "command", Type: "[]string", Positional: -1, Rest: true}, {Name: "v", Type: "bool"}}}
+	if _, err := cmd.Parse(context.Background(), []string{"-v", "ls", "-v"}); err != nil || cmd.Get("v").Value != true || !slices.Equal(cmd.Get("command").Value.([]string), []string{"ls", "-v"}) {
+		t.Errorf("got %v, v=%v command=%v", err, cmd.Get("v").Value, cmd.Get("command").Value)
+	}
+
+	bad := &Command{Path: "/", Args: []*Arg{{Name: "word", Type: "string", Positional: 1, Rest: true}}}
+	if _, err := bad.Parse(context.Background(), []string{"x"}); err == nil || !strings.Contains(err.Error(), "only a positional argument that takes all remaining values") {
+		t.Fatalf("got %v, want an error", err)
+	}
+}

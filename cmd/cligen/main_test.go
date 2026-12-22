@@ -222,6 +222,10 @@ func TestFailures(t *testing.T) {
 			want: `/: arg count 2 for "Pair" requires a slice field`,
 		},
 		{
+			name: "rest-scalar",
+			want: `/: rest directive for "Command" requires a slice field`,
+		},
+		{
 			name: "inherited-flag-conflict",
 			want: `/run: flag "no-debug" of quiet conflicts with the flag inherited from /`,
 		},

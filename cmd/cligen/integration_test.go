@@ -350,6 +350,16 @@ func TestUsingExamples(t *testing.T) {
 			},
 		},
 		{
+			name:   "container-run-rest",
+			binary: "04-docker",
+			args: []string{
+				"container", "run",
+				"--rm",
+				"nginx:latest",
+				"sh", "-c", "echo hi", "--name", "web", "-h",
+			},
+		},
+		{
 			name:     "bad-pull",
 			binary:   "04-docker",
 			args:     []string{"container", "run", "--pull", "sometimes", "nginx:latest"},

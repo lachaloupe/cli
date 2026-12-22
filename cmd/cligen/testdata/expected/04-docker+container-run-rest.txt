@@ -1,0 +1,2 @@
+docker api-version= config= debug=false host=unix:///var/run/docker.sock tls=false tlscacert=
+container-run detach=false env= env-file= interactive=false name= publish= rm=true pull=missing tty=false volume= workdir= image=nginx:latest command=sh -c echo hi --name web -h

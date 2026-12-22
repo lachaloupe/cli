@@ -4,7 +4,7 @@ RunContainerRun runs a command in a new container.
 
 Arguments:
   <image>                 Image to run. (string, required)
-  [<command>...]          Command and arguments to execute. ([]string)
+  [<command>...]          Command and arguments to execute: the flags after the image are the command's. ([]string)
 
 Options:
   -d, --[no-]detach       Run container in background and print container ID. (bool)

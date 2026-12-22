@@ -360,8 +360,13 @@ func (c *Command) parseArgs(q *queue, chain []*Command, args []string) ([]string
 	capacity := 0
 	required := 0 // values the required positionals need
 	unbounded := false
+	rest := -1 // the number of values before the first value of a Rest positional, if any
 
 	for _, arg := range c.Args {
+		if arg.Rest && arg.Positional >= 0 {
+			return nil, nil, fmt.Errorf("%s: only a positional argument that takes all remaining values can take the rest of the command line, as %q does", c.Path, arg.Name)
+		}
+
 		for _, name := range append([]string{arg.Name}, arg.Aliases...) {
 			if arg.Positional != 0 {
 				break
@@ -400,6 +405,9 @@ func (c *Command) parseArgs(q *queue, chain []*Command, args []string) ([]string
 				return nil, nil, fmt.Errorf("%s: a command with subcommands cannot have a positional argument that takes all remaining values", c.Path)
 			}
 			unbounded = true
+			if arg.Rest {
+				rest = capacity
+			}
 		} else {
 			// The required values are the first ones; an optional positional before a
 			// required one would take the value meant for it.
@@ -484,6 +492,16 @@ func (c *Command) parseArgs(q *queue, chain []*Command, args []string) ([]string
 			}
 
 			return args[1:], cmd, nil
+		}
+
+		// The first value of a Rest positional ends the flags: it and all that follows are
+		// values, as after --.
+		if rest >= 0 && len(values) >= rest {
+			for _, value := range args {
+				values = append(values, positionalValue{value, q.reserve()})
+			}
+			args = nil
+			break
 		}
 
 		values = append(values, positionalValue{token, q.reserve()})

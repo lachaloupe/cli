@@ -212,6 +212,10 @@ func (gen *Generator) generateCommand(w io.Writer, cmd *Command) error {
 				fmt.Fprintf(w, "Positional: %d,\n", arg.Positional)
 			}
 
+			if arg.Rest {
+				fmt.Fprintln(w, "Rest: true,")
+			}
+
 			fmt.Fprintln(w, "},")
 		}
 

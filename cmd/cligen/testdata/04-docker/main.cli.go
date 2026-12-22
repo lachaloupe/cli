@@ -576,8 +576,9 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 							{
 								Name:       "command",
 								Type:       "[]string",
-								Help:       "Command and arguments to execute.",
+								Help:       "Command and arguments to execute: the flags after the image are the command's.",
 								Positional: -1,
+								Rest:       true,
 							},
 						},
 					},

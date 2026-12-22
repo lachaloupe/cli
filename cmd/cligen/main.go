@@ -125,6 +125,7 @@ type Arg struct {
 	Validates        []string
 	Required         bool
 	Positional       int
+	Rest             bool
 }
 
 func (arg *Arg) HasLabel(kind, value string) bool {
@@ -237,6 +238,18 @@ func (c *Command) process(inherited map[string]string) error {
 
 		if err := c.processDirectives(arg); err != nil {
 			return err
+		}
+
+		// rest makes a slice take all that follows its first value: it is the positional
+		// that takes all remaining values.
+		if arg.Rest {
+			if !strings.HasPrefix(arg.Type, "[]") {
+				return fmt.Errorf("%s: rest directive for %q requires a slice field", c.Path, arg.Name)
+			}
+			if arg.Positional > 0 {
+				return fmt.Errorf("%s: rest directive for %q takes all remaining values, not %d", c.Path, arg.Name, arg.Positional)
+			}
+			arg.Positional = -1
 		}
 
 		if arg.Positional < 0 {
@@ -368,6 +381,9 @@ func (c *Command) processDirectives(arg *Arg) error {
 			continue
 		case "required":
 			arg.Required = true
+			continue
+		case "rest":
+			arg.Rest = true
 			continue
 		case "enum":
 			arg.LookupEnum = true

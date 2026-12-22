@@ -64,6 +64,10 @@ type Arg struct {
 	Choices          []string
 	Required         bool
 	Positional       int
+	// Rest, on a positional that takes all remaining values, makes its first value end the
+	// command's flags: that value and every token after it are its values, as after --, so
+	// that a command it runs gets its own flags, as in docker run IMAGE COMMAND....
+	Rest bool
 	// AtFile makes a value of the form @path read the content of the file at path;
 	// @@value passes a literal leading @. One trailing newline is removed from the content,
 	// except for a free-form string, which takes the file as it is: a string with Choices or

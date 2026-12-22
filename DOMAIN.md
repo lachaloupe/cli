@@ -39,6 +39,7 @@
 ## Parser Behavior
 
 - Flags and positional values mix freely; positional values are collected and assigned once a command's arguments end, so a variadic positional never swallows flags.
+  Except a `Rest` one (`//cli:rest`): its first value ends the flags, as `--` does, so that a command it runs gets its own flags; the flags before that value are still the command line's.
   `--` ends flag parsing; a lone `-` and negative numbers are values unless a flag has that name.
 - A flag that takes a value takes the next token, unless it is `--` or a flag the command path defines, which reports the value as missing.
   Known limitation, kept on purpose: an unknown token that starts with a dash is the value, so a mistyped flag such as `--output --verbsoe` is taken as the value without an error. Rejecting it would make every value that starts with a dash, such as `--s -h`, need `--s=-h`.

@@ -89,8 +89,8 @@ type RunArgs struct {
 	//cli:arg=1
 	Image string
 
-	// Command and arguments to execute.
-	//cli:arg=-1
+	// Command and arguments to execute: the flags after the image are the command's.
+	//cli:rest
 	Command []string
 }
 

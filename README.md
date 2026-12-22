@@ -151,6 +151,7 @@ These directives shape the generated CLI.
 | `//cli:arg` | Make the field positional. A scalar consumes one value. A slice consumes the remaining values. |
 | `//cli:arg=N` | Make the field positional and consume exactly `N` values; an optional one may be left out, but not given fewer. |
 | `//cli:arg=-1` | For slice fields, consume all remaining positional values. |
+| `//cli:rest` | For a slice field, consume all remaining positional values, and end the flags at its first value: it and every token after it are its values, as after `--`, so `app run IMAGE sh -c 'echo hi'` passes `-c` on, as `docker run` does. |
 | `//cli:required` | Require the argument to be present. |
 | `//cli:alias=x` | Add a short or alternate name. On command handlers, it adds a command alias. |
 | `//cli:default=value` | Set a default value. Multiple defaults are allowed and are tried in order. |
